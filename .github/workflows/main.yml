@@ -10,8 +10,13 @@ jobs:
       - name: Load binder kernel module and install adb
         run: |
           sudo apt-get update
-          sudo apt-get install -y linux-modules-extra-$(uname -r) android-tools-adb
-          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
+          sudo apt-get install -y android-tools-adb
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder" || {
+            echo "binder_linux module unavailable via modprobe; mounting binderfs..."
+            sudo mkdir -p /dev/binderfs
+            sudo mount -t binder binder /dev/binderfs || true
+          }
+          ls -la /dev/binder* /dev/binderfs 2>/dev/null || true
 
       - name: Create compose file and start 3 phones
         run: |
@@ -58,12 +63,13 @@ jobs:
           EOF
 
           docker compose up -d
-          sleep 30
+          sleep 45
           docker compose ps
 
       - name: Verify ADB connection to each phone
         run: |
           for port in 5555 5556 5557; do
             adb connect localhost:$port
+            adb -s localhost:$port wait-for-device
           done
           adb devices
