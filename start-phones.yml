@@ -1,0 +1,30 @@
+name: Start Virtual Phones
+
+on:
+  workflow_dispatch:
+
+jobs:
+  boot-phones:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Load binder kernel module and install adb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y linux-modules-extra-$(uname -r) android-tools-adb
+          sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
+
+      - name: Start phones with Docker Compose
+        run: |
+          docker compose up -d
+          sleep 30
+          docker compose ps
+
+      - name: Verify ADB connection to each phone
+        run: |
+          for port in 5555 5556 5557; do
+            adb connect localhost:$port
+          done
+          adb devices
