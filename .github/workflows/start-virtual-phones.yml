@@ -1,0 +1,251 @@
+
+name: Start Virtual Phones
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  boot-phones:
+    name: Boot 3 Redroid Virtual Phones
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Display runner information
+        shell: bash
+        run: |
+          echo "========== RUNNER INFORMATION =========="
+          uname -a
+          cat /etc/os-release
+          echo
+          echo "========== DISK SPACE =========="
+          df -h
+          echo
+          echo "========== DOCKER =========="
+          docker version
+          docker compose version
+
+      - name: Install ADB
+        shell: bash
+        run: |
+          set -euxo pipefail
+
+          echo "========== UPDATE APT =========="
+
+          sudo apt-get update
+
+          echo "========== INSTALL ADB =========="
+
+          sudo apt-get install -y --no-install-recommends \
+            android-tools-adb
+
+          adb version
+
+      - name: Configure and verify Binder
+        shell: bash
+        run: |
+          set -uo pipefail
+
+          echo "========== CHECK KERNEL =========="
+
+          KERNEL=$(uname -r)
+          echo "Running kernel: $KERNEL"
+
+          echo "========== CHECK BINDER MODULE =========="
+
+          if sudo modprobe binder_linux \
+            devices="binder,hwbinder,vndbinder"; then
+            echo "Binder kernel module loaded."
+          else
+            echo "Binder module could not be loaded."
+          fi
+
+          echo "========== CHECK BINDERFS =========="
+
+          sudo mkdir -p /dev/binderfs
+
+          if ! mountpoint -q /dev/binderfs; then
+            sudo mount -t binder binder /dev/binderfs || true
+          fi
+
+          echo "========== BINDER DEVICES =========="
+
+          ls -la /dev/binder* /dev/binderfs 2>/dev/null || true
+
+          if [ -e /dev/binder ] || \
+             [ -e /dev/binderfs/binder ]; then
+            echo "Binder device detected."
+          else
+            echo "::error::No Binder device available."
+            echo "Redroid cannot run without host Binder support."
+            exit 1
+          fi
+
+      - name: Prepare Docker
+        shell: bash
+        run: |
+          set -euxo pipefail
+
+          sudo systemctl start docker
+
+          docker info
+
+          docker compose version
+
+      - name: Create Redroid Docker Compose configuration
+        shell: bash
+        run: |
+          cat > docker-compose.yml <<'EOF'
+          services:
+
+            phone-1:
+              image: redroid/redroid:13.0.0_64only-latest
+              container_name: phone-1
+              privileged: true
+              restart: unless-stopped
+              ports:
+                - "127.0.0.1:5555:5555"
+              command:
+                - androidboot.redroid_width=720
+                - androidboot.redroid_height=1280
+                - androidboot.redroid_dpi=320
+                - androidboot.redroid_gpu_mode=guest
+                - androidboot.use_memfd=1
+              volumes:
+                - phone1-data:/data
+
+            phone-2:
+              image: redroid/redroid:13.0.0_64only-latest
+              container_name: phone-2
+              privileged: true
+              restart: unless-stopped
+              ports:
+                - "127.0.0.1:5556:5555"
+              command:
+                - androidboot.redroid_width=1080
+                - androidboot.redroid_height=2400
+                - androidboot.redroid_dpi=420
+                - androidboot.redroid_gpu_mode=guest
+                - androidboot.use_memfd=1
+              volumes:
+                - phone2-data:/data
+
+            phone-3:
+              image: redroid/redroid:13.0.0_64only-latest
+              container_name: phone-3
+              privileged: true
+              restart: unless-stopped
+              ports:
+                - "127.0.0.1:5557:5555"
+              command:
+                - androidboot.redroid_width=1080
+                - androidboot.redroid_height=1920
+                - androidboot.redroid_dpi=480
+                - androidboot.redroid_gpu_mode=guest
+                - androidboot.use_memfd=1
+              volumes:
+                - phone3-data:/data
+
+          volumes:
+            phone1-data:
+            phone2-data:
+            phone3-data:
+          EOF
+
+          echo "========== VALIDATE COMPOSE =========="
+
+          docker compose config
+
+      - name: Pull Android images
+        shell: bash
+        run: |
+          set -euxo pipefail
+
+          docker compose pull
+
+      - name: Start three virtual phones
+        shell: bash
+        run: |
+          set -euxo pipefail
+
+          docker compose up -d
+
+          echo "Waiting for Android containers..."
+
+          sleep 45
+
+          docker compose ps
+
+      - name: Verify container health
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for phone in phone-1 phone-2 phone-3; do
+            echo "========== $phone =========="
+
+            if ! docker inspect "$phone" \
+              --format '{{.State.Running}}' | grep -q true; then
+              echo "::error::$phone is not running"
+              docker logs "$phone" || true
+              exit 1
+            fi
+
+            docker logs --tail 40 "$phone"
+          done
+
+      - name: Connect and verify Android phones
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for port in 5555 5556 5557; do
+            echo "========== PHONE PORT $port =========="
+
+            adb connect "127.0.0.1:$port"
+
+            timeout 180 adb \
+              -s "127.0.0.1:$port" wait-for-device
+
+            adb -s "127.0.0.1:$port" shell \
+              getprop ro.build.version.release
+
+            adb -s "127.0.0.1:$port" shell \
+              getprop ro.product.cpu.abi
+
+            adb -s "127.0.0.1:$port" shell \
+              wm size
+
+            adb -s "127.0.0.1:$port" shell \
+              wm density
+          done
+
+          echo "========== ADB DEVICES =========="
+
+          adb devices -l
+
+      - name: Final Android status
+        if: always()
+        shell: bash
+        run: |
+          echo "========== DOCKER STATUS =========="
+          docker compose ps || true
+
+          echo
+          echo "========== PHONE LOGS =========="
+
+          for phone in phone-1 phone-2 phone-3; do
+            echo "----- $phone -----"
+            docker logs --tail 60 "$phone" 2>&1 || true
+          done
+
+          echo
+          echo "========== ADB STATUS =========="
+
+          adb devices -l || true
